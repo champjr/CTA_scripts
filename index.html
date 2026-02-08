@@ -1,0 +1,645 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>CTA Live Bus Map</title>
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<style>
+/* ------------------------------------------------------------------ reset */
+*, *::before, *::after { margin: 0; padding: 0; box-sizing: border-box; }
+html, body { height: 100%; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
+
+/* ------------------------------------------------------------------- map */
+#map { height: 100%; width: 100%; }
+
+/* -------------------------------------------------------- loading overlay */
+#loading-overlay {
+    position: fixed; inset: 0;
+    background: rgba(255,255,255,0.93);
+    display: flex; align-items: center; justify-content: center; flex-direction: column;
+    z-index: 10000;
+    transition: opacity 0.6s ease;
+}
+#loading-overlay.hidden { opacity: 0; pointer-events: none; }
+.spinner {
+    width: 52px; height: 52px;
+    border: 5px solid #e0e0e0; border-top-color: #1565c0;
+    border-radius: 50%;
+    animation: spin 0.9s linear infinite;
+}
+@keyframes spin { to { transform: rotate(360deg); } }
+#loading-text {
+    margin-top: 18px; color: #333; font-size: 15px; text-align: center; line-height: 1.5;
+}
+
+/* ------------------------------------------------------- status bar (top) */
+#status-bar {
+    position: fixed; top: 0; left: 0; right: 0; z-index: 9998;
+    background: rgba(21,101,192,0.92); color: #fff;
+    font-size: 13px; padding: 6px 16px;
+    display: flex; justify-content: space-between; align-items: center;
+    backdrop-filter: blur(4px);
+}
+#status-bar .label { opacity: 0.8; }
+#bus-count { font-weight: 600; }
+#last-update { opacity: 0.7; font-size: 12px; }
+
+/* --------------------------------------------------- route filter sidebar */
+#filter-toggle {
+    position: fixed; top: 110px; left: 10px; z-index: 9999;
+    background: #fff; border: none; border-radius: 8px;
+    box-shadow: 0 2px 8px rgba(0,0,0,0.25);
+    padding: 8px 14px; cursor: pointer; font-size: 14px; font-weight: 600;
+    color: #1565c0;
+    display: flex; align-items: center; gap: 6px;
+}
+#filter-toggle:hover { background: #f0f4ff; }
+
+#filter-panel {
+    position: fixed; top: 36px; left: 0; bottom: 0; width: 300px;
+    background: #fff; z-index: 9999;
+    box-shadow: 4px 0 16px rgba(0,0,0,0.15);
+    display: none; flex-direction: column;
+    transition: transform 0.2s ease;
+}
+#filter-panel.open { display: flex; }
+
+#filter-header {
+    padding: 12px 14px; border-bottom: 1px solid #e0e0e0;
+    display: flex; flex-direction: column; gap: 8px;
+    flex-shrink: 0;
+}
+#filter-header .top-row {
+    display: flex; justify-content: space-between; align-items: center;
+}
+#filter-header h3 { font-size: 15px; color: #333; }
+#filter-header .close-btn {
+    background: none; border: none; font-size: 20px; cursor: pointer;
+    color: #666; padding: 0 0 0 8px; line-height: 1;
+}
+#filter-search {
+    width: 100%; padding: 7px 10px; border: 1px solid #ccc; border-radius: 6px;
+    font-size: 13px; outline: none;
+}
+#filter-search:focus { border-color: #1565c0; }
+
+#filter-actions {
+    padding: 6px 14px; border-bottom: 1px solid #e0e0e0;
+    display: flex; gap: 8px; flex-shrink: 0;
+}
+#filter-actions button {
+    background: none; border: none; cursor: pointer;
+    font-size: 12px; color: #1565c0; font-weight: 600; padding: 4px 0;
+}
+#filter-actions button:hover { text-decoration: underline; }
+
+#route-list {
+    flex: 1; overflow-y: auto; padding: 4px 0;
+}
+.route-item {
+    display: flex; align-items: center; gap: 10px;
+    padding: 7px 14px; cursor: pointer; transition: background 0.1s;
+    font-size: 13px;
+}
+.route-item:hover { background: #f5f7fa; }
+.route-item.hidden-search { display: none; }
+.route-item input[type="checkbox"] {
+    width: 16px; height: 16px; cursor: pointer; flex-shrink: 0;
+    accent-color: #1565c0;
+}
+.route-swatch {
+    width: 14px; height: 14px; border-radius: 3px; flex-shrink: 0;
+    border: 1px solid rgba(0,0,0,0.15);
+}
+.route-number { font-weight: 700; min-width: 32px; }
+.route-name { color: #555; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+/* -------------------------------------------------- predictions side panel */
+#predictions-panel {
+    position: fixed; bottom: 24px; right: 16px; width: 340px; max-height: 420px;
+    overflow-y: auto; background: #fff; border-radius: 10px;
+    box-shadow: 0 4px 20px rgba(0,0,0,0.25); z-index: 9999;
+    display: none; font-size: 14px;
+}
+#predictions-panel.visible { display: block; }
+#predictions-panel .panel-header {
+    position: sticky; top: 0; background: #1565c0; color: #fff;
+    padding: 12px 16px; border-radius: 10px 10px 0 0;
+    display: flex; justify-content: space-between; align-items: flex-start;
+}
+#predictions-panel .panel-header h3 { font-size: 15px; line-height: 1.3; }
+#predictions-panel .panel-header .close-btn {
+    background: none; border: none; color: #fff; font-size: 20px;
+    cursor: pointer; padding: 0 0 0 12px; line-height: 1;
+}
+#predictions-panel .panel-body { padding: 12px 16px 16px; }
+.pred-card {
+    margin-bottom: 10px; padding: 10px 12px;
+    background: #f5f7fa; border-radius: 6px; border-left: 4px solid #1565c0;
+}
+.pred-card .route { font-weight: 700; }
+.pred-card .eta { font-size: 18px; font-weight: 700; color: #1565c0; }
+.pred-card .eta.due { color: #c62828; }
+.pred-card .meta { font-size: 12px; color: #666; margin-top: 2px; }
+.pred-card .delayed { color: #c62828; font-weight: 600; }
+.pred-empty { color: #888; padding: 20px 0; text-align: center; }
+
+/* --------------------------------------------------------- leaflet tweaks */
+.leaflet-top.leaflet-left { top: 36px; }
+.leaflet-tooltip { font-family: inherit; font-size: 13px; }
+</style>
+</head>
+<body>
+
+<!-- loading overlay -->
+<div id="loading-overlay">
+    <div class="spinner"></div>
+    <p id="loading-text">Connecting to CTA…</p>
+</div>
+
+<!-- top status bar -->
+<div id="status-bar">
+    <div><span class="label">CTA Live Map</span>&ensp;·&ensp;<span id="bus-count">…</span> buses</div>
+    <div id="last-update"></div>
+</div>
+
+<!-- route filter toggle button -->
+<button id="filter-toggle" onclick="toggleFilterPanel()">
+    <svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor"><path d="M1 2.5A.5.5 0 0 1 1.5 2h13a.5.5 0 0 1 .4.8L10 8.5V14a.5.5 0 0 1-.7.5l-3-1.5A.5.5 0 0 1 6 12.5V8.5L1.1 2.8A.5.5 0 0 1 1 2.5z"/></svg>
+    Routes
+</button>
+
+<!-- route filter sidebar -->
+<div id="filter-panel">
+    <div id="filter-header">
+        <div class="top-row">
+            <h3>Filter Routes</h3>
+            <button class="close-btn" onclick="toggleFilterPanel()">&times;</button>
+        </div>
+        <input type="text" id="filter-search" placeholder="Search routes…" oninput="onFilterSearch(this.value)">
+    </div>
+    <div id="filter-actions">
+        <button onclick="selectAllRoutes()">Select All</button>
+        <button onclick="deselectAllRoutes()">Deselect All</button>
+    </div>
+    <div id="route-list"></div>
+</div>
+
+<!-- map -->
+<div id="map"></div>
+
+<!-- predictions panel (hidden until a stop is clicked) -->
+<div id="predictions-panel">
+    <div class="panel-header">
+        <div>
+            <h3 id="pred-title"></h3>
+            <div id="pred-subtitle" style="font-size:12px;opacity:.8;margin-top:2px;"></div>
+        </div>
+        <button class="close-btn" onclick="closePredictions()">&times;</button>
+    </div>
+    <div class="panel-body" id="pred-body"></div>
+</div>
+
+<script>
+/* ==================================================================
+   CONFIG
+   ================================================================== */
+const VEHICLE_REFRESH_MS = 60_000;
+const STATUS_POLL_MS     = 2_000;
+const CHICAGO_CENTER     = [41.8781, -87.6298];
+const ROUTE_ZOOM_MIN     = 12;
+const STOP_ZOOM_MIN      = 15;
+
+/* ==================================================================
+   DISTINCT ROUTE COLOURS — 20 high-contrast palette, then HSL fallback
+   ================================================================== */
+const PALETTE = [
+    "#e6194b", "#3cb44b", "#4363d8", "#f58231", "#911eb4",
+    "#42d4f4", "#f032e6", "#bfef45", "#fabed4", "#469990",
+    "#dcbeff", "#9A6324", "#800000", "#aaffc3", "#808000",
+    "#000075", "#a9a9a9", "#e6beff", "#ffe119", "#ff6961",
+];
+let _paletteIdx = 0;
+const _assignedColors = {};   // rt → colour
+
+function assignRouteColor(rt) {
+    if (_assignedColors[rt]) return _assignedColors[rt];
+    const col = PALETTE[_paletteIdx % PALETTE.length];
+    _paletteIdx++;
+    _assignedColors[rt] = col;
+    return col;
+}
+
+function routeColor(rt) {
+    return _assignedColors[rt] || assignRouteColor(rt);
+}
+
+/* ==================================================================
+   MAP INIT
+   ================================================================== */
+const map = L.map("map", { preferCanvas: true, zoomControl: true })
+             .setView(CHICAGO_CENTER, 11);
+
+L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", {
+    attribution: '&copy; <a href="https://openstreetmap.org/copyright">OpenStreetMap</a> · CTA Bus Tracker',
+    maxZoom: 19,
+}).addTo(map);
+
+/* Custom pane for stops — rendered above route lines so clicks register */
+map.createPane("stops");
+map.getPane("stops").style.zIndex = 450;  /* above overlayPane (400) */
+
+/* master layer groups (containers, always on map) */
+const busLayer   = L.layerGroup().addTo(map);
+const routeLayer = L.layerGroup();
+const stopLayer  = L.layerGroup();
+
+/* per-route sub-groups */
+const routeBusLayers  = {};  // rt → L.layerGroup (child of busLayer)
+const routeLineLayers = {};  // rt → L.layerGroup (child of routeLayer)
+const routeStopLayers = {};  // rt → L.layerGroup (child of stopLayer)
+
+/* state */
+let busMarkers        = {};  // vid → {marker, rt}
+let routeMeta         = {};  // rt  → {rtnm, rtclr}
+let stopData          = {};  // stpid → {stpnm, lat, lon, routes}
+let allVehicles       = [];  // raw vehicle list from last fetch
+let activeRoutes      = new Set();   // routes currently enabled in filter
+let allRouteIds       = [];  // ordered list of route IDs
+let vehicleRefreshTimer = null;
+
+/* ==================================================================
+   ZOOM-DEPENDENT VISIBILITY
+   ================================================================== */
+function updateVisibility() {
+    const z = map.getZoom();
+    if (z >= ROUTE_ZOOM_MIN) { if (!map.hasLayer(routeLayer)) map.addLayer(routeLayer); }
+    else                     { if (map.hasLayer(routeLayer))  map.removeLayer(routeLayer); }
+    if (z >= STOP_ZOOM_MIN)  { if (!map.hasLayer(stopLayer))  map.addLayer(stopLayer); }
+    else                     { if (map.hasLayer(stopLayer))   map.removeLayer(stopLayer); }
+}
+map.on("zoomend", updateVisibility);
+updateVisibility();
+
+/* ==================================================================
+   ROUTE FILTER PANEL
+   ================================================================== */
+function ensureRouteSubgroups(rt) {
+    if (!routeBusLayers[rt]) {
+        routeBusLayers[rt] = L.layerGroup();
+        busLayer.addLayer(routeBusLayers[rt]);
+    }
+    if (!routeLineLayers[rt]) {
+        routeLineLayers[rt] = L.layerGroup();
+        routeLayer.addLayer(routeLineLayers[rt]);
+    }
+    if (!routeStopLayers[rt]) {
+        routeStopLayers[rt] = L.layerGroup();
+        stopLayer.addLayer(routeStopLayers[rt]);
+    }
+}
+
+function toggleFilterPanel() {
+    document.getElementById("filter-panel").classList.toggle("open");
+}
+
+function buildRouteList() {
+    const container = document.getElementById("route-list");
+    container.innerHTML = "";
+    for (const rt of allRouteIds) {
+        const meta = routeMeta[rt] || {};
+        const col = routeColor(rt);
+        const item = document.createElement("label");
+        item.className = "route-item";
+        item.dataset.rt = rt;
+        item.dataset.search = `${rt} ${(meta.rtnm || "").toLowerCase()}`;
+        item.innerHTML = `
+            <input type="checkbox" checked data-rt="${rt}" onchange="onRouteToggle('${rt}', this.checked)">
+            <span class="route-swatch" style="background:${col}"></span>
+            <span class="route-number">${rt}</span>
+            <span class="route-name">${meta.rtnm || ""}</span>
+        `;
+        container.appendChild(item);
+    }
+}
+
+function onRouteToggle(rt, enabled) {
+    if (enabled) {
+        activeRoutes.add(rt);
+        if (routeBusLayers[rt])  busLayer.addLayer(routeBusLayers[rt]);
+        if (routeLineLayers[rt]) routeLayer.addLayer(routeLineLayers[rt]);
+        if (routeStopLayers[rt]) stopLayer.addLayer(routeStopLayers[rt]);
+    } else {
+        activeRoutes.delete(rt);
+        if (routeBusLayers[rt])  busLayer.removeLayer(routeBusLayers[rt]);
+        if (routeLineLayers[rt]) routeLayer.removeLayer(routeLineLayers[rt]);
+        if (routeStopLayers[rt]) stopLayer.removeLayer(routeStopLayers[rt]);
+    }
+    updateBusCount();
+}
+
+function selectAllRoutes() {
+    for (const rt of allRouteIds) {
+        activeRoutes.add(rt);
+        if (routeBusLayers[rt])  busLayer.addLayer(routeBusLayers[rt]);
+        if (routeLineLayers[rt]) routeLayer.addLayer(routeLineLayers[rt]);
+        if (routeStopLayers[rt]) stopLayer.addLayer(routeStopLayers[rt]);
+    }
+    document.querySelectorAll('#route-list input[type="checkbox"]').forEach(cb => cb.checked = true);
+    updateBusCount();
+}
+
+function deselectAllRoutes() {
+    for (const rt of allRouteIds) {
+        activeRoutes.delete(rt);
+        if (routeBusLayers[rt])  busLayer.removeLayer(routeBusLayers[rt]);
+        if (routeLineLayers[rt]) routeLayer.removeLayer(routeLineLayers[rt]);
+        if (routeStopLayers[rt]) stopLayer.removeLayer(routeStopLayers[rt]);
+    }
+    document.querySelectorAll('#route-list input[type="checkbox"]').forEach(cb => cb.checked = false);
+    updateBusCount();
+}
+
+function onFilterSearch(query) {
+    query = query.toLowerCase().trim();
+    document.querySelectorAll(".route-item").forEach(item => {
+        const match = !query || item.dataset.search.includes(query);
+        item.classList.toggle("hidden-search", !match);
+    });
+}
+
+function updateBusCount() {
+    let count = 0;
+    for (const v of allVehicles) {
+        if (activeRoutes.has(v.rt)) count++;
+    }
+    document.getElementById("bus-count").textContent = count;
+}
+
+/* ==================================================================
+   BUS MARKERS
+   ================================================================== */
+function busIcon(rt, hdg) {
+    const col = routeColor(rt);
+    return L.divIcon({
+        className: "",
+        iconSize:  [22, 22],
+        iconAnchor:[11, 11],
+        html: `<div style="
+            width:22px;height:22px;border-radius:50%;
+            background:${col};color:#fff;
+            font-size:8px;font-weight:700;
+            display:flex;align-items:center;justify-content:center;
+            border:2px solid #fff;
+            box-shadow:0 1px 4px rgba(0,0,0,.45);
+            line-height:1;
+        ">${rt}</div>`,
+    });
+}
+
+async function loadVehicles() {
+    try {
+        const r = await fetch("/api/vehicles");
+        const d = await r.json();
+        const vehicles = d.vehicles || [];
+        allVehicles = vehicles;
+        const seen = new Set();
+
+        for (const v of vehicles) {
+            seen.add(v.vid);
+            const ll = [parseFloat(v.lat), parseFloat(v.lon)];
+            if (isNaN(ll[0]) || isNaN(ll[1])) continue;
+
+            ensureRouteSubgroups(v.rt);
+
+            if (busMarkers[v.vid]) {
+                const existing = busMarkers[v.vid];
+                existing.marker.setLatLng(ll);
+                existing.marker.setIcon(busIcon(v.rt, v.hdg));
+                existing.marker.setTooltipContent(busTooltip(v));
+                // if bus changed routes (rare), move to correct subgroup
+                if (existing.rt !== v.rt) {
+                    if (routeBusLayers[existing.rt]) routeBusLayers[existing.rt].removeLayer(existing.marker);
+                    routeBusLayers[v.rt].addLayer(existing.marker);
+                    existing.rt = v.rt;
+                }
+            } else {
+                const m = L.marker(ll, { icon: busIcon(v.rt, v.hdg), zIndexOffset: 1000 });
+                m.bindTooltip(busTooltip(v), { direction: "top", offset: [0, -13] });
+                routeBusLayers[v.rt].addLayer(m);
+                busMarkers[v.vid] = { marker: m, rt: v.rt };
+            }
+        }
+
+        // remove buses that disappeared
+        for (const vid of Object.keys(busMarkers)) {
+            if (!seen.has(vid)) {
+                const entry = busMarkers[vid];
+                if (routeBusLayers[entry.rt]) routeBusLayers[entry.rt].removeLayer(entry.marker);
+                delete busMarkers[vid];
+            }
+        }
+
+        updateBusCount();
+        document.getElementById("last-update").textContent = "Updated " + new Date().toLocaleTimeString();
+    } catch (e) {
+        console.error("Vehicle fetch failed:", e);
+    }
+}
+
+function busTooltip(v) {
+    const name = routeMeta[v.rt]?.rtnm || "";
+    const dly = v.dly ? '<br><span style="color:#c62828;font-weight:600">⚠ DELAYED</span>' : "";
+    return `<b>Bus #${v.vid}</b><br>Route ${v.rt} ${name} → ${v.des}${dly}<br><span style="font-size:11px;color:#666">${v.tmstmp}</span>`;
+}
+
+/* ==================================================================
+   ROUTE POLYLINES
+   ================================================================== */
+function renderRoutes(patterns) {
+    for (const [rt, pats] of Object.entries(patterns)) {
+        ensureRouteSubgroups(rt);
+        const col = routeColor(rt);
+        const name = routeMeta[rt]?.rtnm || "";
+        for (const pat of pats) {
+            if (!pat.points || pat.points.length < 2) continue;
+            const line = L.polyline(pat.points, { color: col, weight: 3.5, opacity: 0.65 });
+            line.bindTooltip(`<b>Route ${rt}</b> ${name}<br>${pat.rtdir}`, { sticky: true });
+            routeLineLayers[rt].addLayer(line);
+        }
+    }
+}
+
+/* ==================================================================
+   STOP MARKERS
+   ================================================================== */
+function renderStops(stops) {
+    // Build a map of stpid → which route subgroups it belongs to.
+    // A stop may serve multiple routes; we add it to each route's stop layer.
+    for (const [stpid, info] of Object.entries(stops)) {
+        for (const rt of info.routes) {
+            ensureRouteSubgroups(rt);
+            const col = routeColor(rt);
+            const m = L.circleMarker([info.lat, info.lon], {
+                radius: 5, color: col, fillColor: col,
+                fillOpacity: 0.7, weight: 1.5,
+                pane: "stops",
+            });
+            const rts = info.routes.join(", ");
+            m.bindTooltip(`<b>${info.stpnm}</b><br>Stop #${stpid}<br>Routes: ${rts}`, { direction: "top", offset: [0, -5] });
+            routeStopLayers[rt].addLayer(m);
+        }
+    }
+}
+
+/* ==================================================================
+   PREDICTIONS PANEL
+   ================================================================== */
+async function showPredictions(stpid, info) {
+    const panel = document.getElementById("predictions-panel");
+    const title = document.getElementById("pred-title");
+    const sub   = document.getElementById("pred-subtitle");
+    const body  = document.getElementById("pred-body");
+
+    title.textContent = info.stpnm;
+    sub.textContent   = `Stop #${stpid} · Routes: ${info.routes.join(", ")}`;
+    body.innerHTML    = '<div class="pred-empty">Loading predictions…</div>';
+    panel.classList.add("visible");
+
+    try {
+        const r = await fetch(`/api/predictions?stop=${stpid}`);
+        const d = await r.json();
+        const preds = d.predictions || [];
+
+        if (preds.length === 0) {
+            body.innerHTML = '<div class="pred-empty">No upcoming arrivals.</div>';
+            return;
+        }
+
+        body.innerHTML = preds.map(p => {
+            const isDue = p.prdctdn === "DUE";
+            const eta   = isDue ? "DUE" : `${p.prdctdn} min`;
+            const dly   = p.dly ? ' <span class="delayed">DELAYED</span>' : "";
+            return `<div class="pred-card">
+                <div style="display:flex;justify-content:space-between;align-items:baseline;">
+                    <span class="route">Route ${p.rt} → ${p.des}</span>
+                    <span class="eta ${isDue ? "due" : ""}">${eta}</span>
+                </div>
+                <div class="meta">${p.rtdir}${dly} · Bus #${p.vid}</div>
+            </div>`;
+        }).join("");
+    } catch (e) {
+        body.innerHTML = '<div class="pred-empty">Error loading predictions.</div>';
+    }
+}
+
+function closePredictions() {
+    document.getElementById("predictions-panel").classList.remove("visible");
+}
+
+/* ------------------------------------------------------------------
+   MAP CLICK → find nearest stop (bypasses canvas hit-detection issues)
+   ------------------------------------------------------------------ */
+map.on("click", function (e) {
+    // Only try to match stops when zoomed in enough to see them
+    if (map.getZoom() < STOP_ZOOM_MIN) {
+        closePredictions();
+        return;
+    }
+
+    const clickPt = map.latLngToContainerPoint(e.latlng);
+    const HIT_PX  = 14;  // pixel tolerance for matching a stop
+    let bestDist  = Infinity;
+    let bestStop  = null;
+
+    for (const [stpid, info] of Object.entries(stopData)) {
+        // Skip stops on hidden routes
+        if (!info.routes.some(rt => activeRoutes.has(rt))) continue;
+
+        const pt = map.latLngToContainerPoint([info.lat, info.lon]);
+        const dx = pt.x - clickPt.x;
+        const dy = pt.y - clickPt.y;
+        const dist = Math.sqrt(dx * dx + dy * dy);
+        if (dist < bestDist) {
+            bestDist = dist;
+            bestStop = { stpid, info };
+        }
+    }
+
+    if (bestStop && bestDist <= HIT_PX) {
+        showPredictions(bestStop.stpid, bestStop.info);
+    } else {
+        closePredictions();
+    }
+});
+
+/* ==================================================================
+   STARTUP SEQUENCE
+   ================================================================== */
+(async function boot() {
+    const loadingText = document.getElementById("loading-text");
+
+    /* Phase 1 — fetch route metadata & assign colours */
+    loadingText.textContent = "Loading routes…";
+    try {
+        const r = await fetch("/api/routes");
+        const d = await r.json();
+        const routes = d.routes || [];
+        // Sort: numeric routes first (ascending), then alpha routes
+        routes.sort((a, b) => {
+            const an = parseInt(a.rt), bn = parseInt(b.rt);
+            const aNum = !isNaN(an), bNum = !isNaN(bn);
+            if (aNum && bNum) return an - bn;
+            if (aNum) return -1;
+            if (bNum) return 1;
+            return a.rt.localeCompare(b.rt);
+        });
+        for (const rt of routes) {
+            routeMeta[rt.rt] = { rtnm: rt.rtnm, rtclr: rt.rtclr };
+            assignRouteColor(rt.rt);
+            allRouteIds.push(rt.rt);
+            activeRoutes.add(rt.rt);
+            ensureRouteSubgroups(rt.rt);
+        }
+        buildRouteList();
+    } catch (e) { console.error("Route fetch failed:", e); }
+
+    /* Phase 2 — start vehicle polling immediately */
+    loadingText.textContent = "Loading live bus positions…";
+    await loadVehicles();
+    vehicleRefreshTimer = setInterval(loadVehicles, VEHICLE_REFRESH_MS);
+
+    /* Phase 3 — wait for patterns to finish loading on backend */
+    loadingText.textContent = "Loading route map data (this takes ~30–60 s on first start)…";
+    while (true) {
+        try {
+            const r = await fetch("/api/status");
+            const d = await r.json();
+            if (d.ready) break;
+            if (d.progress) loadingText.textContent = d.progress;
+        } catch (e) { /* retry */ }
+        await new Promise(ok => setTimeout(ok, STATUS_POLL_MS));
+    }
+
+    /* Phase 4 — render patterns + stops */
+    loadingText.textContent = "Rendering routes and stops…";
+    try {
+        const [pR, sR] = await Promise.all([fetch("/api/patterns"), fetch("/api/stops")]);
+        const pD = await pR.json();
+        const sD = await sR.json();
+        if (pD.patterns) renderRoutes(pD.patterns);
+        if (sD.stops) {
+            stopData = sD.stops;
+            renderStops(sD.stops);
+        }
+    } catch (e) { console.error("Pattern/stop fetch failed:", e); }
+
+    /* Phase 5 — hide loading overlay */
+    updateVisibility();
+    document.getElementById("loading-overlay").classList.add("hidden");
+})();
+</script>
+</body>
+</html>
